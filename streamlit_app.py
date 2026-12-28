@@ -3,563 +3,471 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from pathlib import Path
+import re
 
-# =====================================================
+# ==========================================
 # 1. PAGE CONFIGURATION
-# =====================================================
+# ==========================================
 
 st.set_page_config(
-    page_title="Road Accident & Vehicle Safety Analytics",
+    page_title="Occupant Safety Analysis",
     page_icon="🚗",
     layout="wide"
 )
 
-st.title("🚗 Road Accident & Vehicle Safety Analytics")
+st.title("🚗 Occupant Safety Analysis Dashboard")
 st.markdown(
-    "An interactive dashboard analysing accident severity, "
-    "vehicle characteristics and occupant safety."
+    "Analysis of occupant survival, injury levels, "
+    "vehicle protection systems and vehicle power."
 )
 
-st.markdown("---")
+# ==========================================
+# 2. LOAD CLEANED DATASET
+# ==========================================
 
-# =====================================================
-# 2. LOAD DATASETS
-# =====================================================
+FILE_PATH = Path("Car_Accident_Data_Cleaned.csv")
 
-DATA_FOLDER = Path("data")
-
-@st.cache_data
-def load_data():
-    accidents = pd.read_csv(DATA_FOLDER / "accidents.csv")
-    vehicles = pd.read_csv(DATA_FOLDER / "vehicles.csv")
-    occupant = pd.read_csv(DATA_FOLDER / "Car_Accident_Data.csv")
-
-    return accidents, vehicles, occupant
-
-
-try:
-    accidents, vehicles, occupant = load_data()
-
-except FileNotFoundError:
+if not FILE_PATH.exists():
     st.error(
-        "Dataset files are missing. Please upload all three CSV files "
-        "inside a folder named 'data' in your GitHub repository."
+        "CSV file not found. Please check that "
+        "Car_Accident_Data_Cleaned.csv is in your GitHub repository "
+        "at the same level as streamlit_app.py."
     )
     st.stop()
 
-# =====================================================
-# 3. DATA PREPARATION
-# =====================================================
+@st.cache_data
+def load_data():
+    return pd.read_csv(FILE_PATH)
 
-# Standardise column names by removing extra spaces
-accidents.columns = accidents.columns.str.strip()
-vehicles.columns = vehicles.columns.str.strip()
-occupant.columns = occupant.columns.str.strip()
+df = load_data()
 
-# Convert dates
-accidents["Date"] = pd.to_datetime(
-    accidents["Date"], errors="coerce", dayfirst=True
+# ==========================================
+# 3. IDENTIFY DATASET COLUMNS
+# ==========================================
+
+def normalize_column(name):
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+def find_column(possible_names):
+    column_lookup = {
+        normalize_column(col): col for col in df.columns
+    }
+
+    for name in possible_names:
+        key = normalize_column(name)
+        if key in column_lookup:
+            return column_lookup[key]
+
+    return None
+
+alive_col = find_column(["Dead/Alive", "Dead Alive"])
+head_col = find_column(["Head Injury Level", "Head"])
+chest_col = find_column(["Chest"])
+left_leg_col = find_column(["Left Leg"])
+right_leg_col = find_column(["Right Leg"])
+protection_col = find_column(["Protection"])
+power_col = find_column(["Power/Watt", "Power Watt"])
+maker_col = find_column(["Made By", "Manufacturer"])
+model_col = find_column(["Model"])
+
+required_columns = {
+    "Dead/Alive": alive_col,
+    "Head Injury Level": head_col,
+    "Chest": chest_col,
+    "Left Leg": left_leg_col,
+    "Right Leg": right_leg_col,
+    "Protection": protection_col,
+    "Power/Watt": power_col
+}
+
+missing_columns = [
+    name for name, column in required_columns.items()
+    if column is None
+]
+
+if missing_columns:
+    st.error(
+        "Some expected columns were not found: "
+        + ", ".join(missing_columns)
+    )
+    st.write("Actual CSV columns:", list(df.columns))
+    st.stop()
+
+# ==========================================
+# 4. PREPARE DATA
+# ==========================================
+
+data = df.copy()
+
+injury_columns = {
+    "Head Injury": head_col,
+    "Chest Injury": chest_col,
+    "Left Leg Injury": left_leg_col,
+    "Right Leg Injury": right_leg_col
+}
+
+for column in injury_columns.values():
+    data[column] = pd.to_numeric(data[column], errors="coerce")
+
+data[protection_col] = (
+    data[protection_col]
+    .fillna("Unknown")
+    .astype(str)
+    .str.strip()
 )
 
-vehicles["Registration_Date"] = pd.to_datetime(
-    vehicles["Registration_Date"], errors="coerce", dayfirst=True
+data[alive_col] = (
+    data[alive_col]
+    .fillna("Unknown")
+    .astype(str)
+    .str.strip()
 )
 
-# Merge accident and vehicle datasets using Vehicle_ID
-merged = accidents.merge(
-    vehicles,
-    on="Vehicle_ID",
-    how="left",
-    indicator=True
+# Create a Power/Watt group.
+power_numeric = pd.to_numeric(data[power_col], errors="coerce")
+
+if power_numeric.notna().sum() > 0:
+    median_power = power_numeric.median()
+
+    data["Power Group"] = power_numeric.apply(
+        lambda x: (
+            "Low Power" if x <= median_power
+            else "High Power"
+        ) if pd.notna(x) else "Unknown"
+    )
+else:
+    data["Power Group"] = (
+        data[power_col]
+        .fillna("Unknown")
+        .astype(str)
+        .str.strip()
+    )
+
+# ==========================================
+# 5. SIDEBAR FILTERS
+# ==========================================
+
+st.sidebar.header("Dashboard Filters")
+
+protection_options = sorted(
+    data[protection_col].dropna().unique().tolist()
 )
 
-matched_count = (merged["_merge"] == "both").sum()
-unmatched_count = (merged["_merge"] == "left_only").sum()
-
-# =====================================================
-# 4. SIDEBAR
-# =====================================================
-
-st.sidebar.title("Dashboard Navigation")
-
-section = st.sidebar.radio(
-    "Choose Analysis Section",
-    [
-        "Overview",
-        "Accident Analysis",
-        "Vehicle Analysis",
-        "Occupant Safety Analysis",
-        "Key Findings"
-    ]
+selected_protection = st.sidebar.multiselect(
+    "Protection System",
+    options=protection_options,
+    default=protection_options
 )
 
-st.sidebar.markdown("---")
-st.sidebar.caption("ICT550 Group Project")
-st.sidebar.caption("Road Accident & Vehicle Safety Analytics")
+power_options = sorted(
+    data["Power Group"].dropna().unique().tolist()
+)
 
-# =====================================================
-# 5. OVERVIEW
-# =====================================================
+selected_power = st.sidebar.multiselect(
+    "Power Group",
+    options=power_options,
+    default=power_options
+)
 
-if section == "Overview":
+filtered_data = data[
+    data[protection_col].isin(selected_protection)
+    & data["Power Group"].isin(selected_power)
+].copy()
 
-    st.header("Project Overview")
+# ==========================================
+# 6. KEY PERFORMANCE INDICATORS
+# ==========================================
 
-    st.write(
-        "This dashboard combines three datasets to explore "
-        "road accident severity, vehicle characteristics and "
-        "occupant safety outcomes."
+st.subheader("Occupant Overview")
+
+status = (
+    filtered_data[alive_col]
+    .str.lower()
+    .str.strip()
+)
+
+alive_count = status.isin(["alive", "living"]).sum()
+deceased_count = status.isin(
+    ["dead", "deceased", "died"]
+).sum()
+
+total_records = len(filtered_data)
+
+col1, col2, col3, col4 = st.columns(4)
+
+col1.metric("Total Records", total_records)
+col2.metric("Alive", int(alive_count))
+col3.metric("Deceased", int(deceased_count))
+col4.metric(
+    "Unknown Status",
+    int(total_records - alive_count - deceased_count)
+)
+
+st.divider()
+
+# ==========================================
+# 7. OCCUPANT SURVIVAL ANALYSIS
+# ==========================================
+
+st.subheader("1. Occupant Survival Analysis")
+
+survival_data = (
+    filtered_data[alive_col]
+    .replace("", "Unknown")
+    .fillna("Unknown")
+    .value_counts()
+    .reset_index()
+)
+
+survival_data.columns = ["Occupant Status", "Records"]
+
+if not survival_data.empty:
+    fig = px.pie(
+        survival_data,
+        names="Occupant Status",
+        values="Records",
+        hole=0.4,
+        title="Distribution of Occupant Status"
     )
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric("Total Accidents", f"{len(accidents):,}")
-    col2.metric("Total Vehicles", f"{len(vehicles):,}")
-    col3.metric("Matched Accidents", f"{matched_count:,}")
-    col4.metric("Occupant Records", f"{len(occupant):,}")
-
-    st.markdown("---")
-
-    st.subheader("Dataset Summary")
-
-    summary = pd.DataFrame({
-        "Dataset": [
-            "D1 - Accidents",
-            "D2 - Vehicles",
-            "D3 - Car Accident Data"
-        ],
-        "Records": [
-            len(accidents),
-            len(vehicles),
-            len(occupant)
-        ],
-        "Purpose": [
-            "Accident severity, crash types and timing",
-            "Vehicle models and owner demographics",
-            "Occupant injuries and protection systems"
-        ]
-    })
-
-    st.dataframe(summary, use_container_width=True, hide_index=True)
-
-    st.subheader("Accident and Vehicle Relationship")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.metric(
-            "Matched Accident Records",
-            f"{matched_count:,}"
-        )
-
-    with col2:
-        st.metric(
-            "Unmatched Accident Records",
-            f"{unmatched_count:,}"
-        )
-
-    st.info(
-        "D1 and D2 are connected using Vehicle_ID. "
-        "D3 has no shared identifier, so occupant safety "
-        "is analysed separately."
-    )
-
-    st.markdown("---")
-    st.subheader("Dashboard Structure")
-
-    st.write("""
-    - **Accident Analysis:** Severity, crash types and accident trends.
-    - **Vehicle Analysis:** Vehicle models, owner age and gender.
-    - **Occupant Safety:** Survival, injuries and protection systems.
-    """)
-
-# =====================================================
-# 6. ACCIDENT ANALYSIS
-# =====================================================
-
-elif section == "Accident Analysis":
-
-    st.header("Accident Analysis")
-
-    st.write(
-        "Explore accident severity, crash descriptions "
-        "and accident occurrence patterns."
-    )
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.subheader("Accidents by Severity")
-
-        severity_data = accidents["Severity"].value_counts().reset_index()
-        severity_data.columns = ["Severity", "Count"]
-
-        fig = px.pie(
-            severity_data,
-            names="Severity",
-            values="Count",
-            hole=0.4,
-            title="Accident Severity Distribution"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    with col2:
-        st.subheader("Accidents by Crash Type")
-
-        crash_data = accidents["Description"].fillna("Unknown")
-        crash_data = crash_data.value_counts().reset_index()
-        crash_data.columns = ["Crash Type", "Count"]
-
-        fig = px.bar(
-            crash_data,
-            x="Crash Type",
-            y="Count",
-            title="Crash Type Distribution",
-            color="Crash Type"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown("---")
-
-    st.subheader("Accidents Over Time")
-
-    monthly = (
-        accidents.dropna(subset=["Date"])
-        .set_index("Date")
-        .resample("ME")
-        .size()
-        .reset_index(name="Accidents")
-    )
-
-    if not monthly.empty:
-        fig = px.line(
-            monthly,
-            x="Date",
-            y="Accidents",
-            markers=True,
-            title="Monthly Accident Records"
-        )
-        st.plotly_chart(fig, use_container_width=True)
-    else:
-        st.warning("No valid accident dates are available.")
-
-    st.subheader("Accidents by Hour")
-
-    accident_hours = pd.to_datetime(
-        accidents["Time"], errors="coerce"
-    ).dt.hour
-
-    hourly = accident_hours.value_counts().sort_index().reset_index()
-    hourly.columns = ["Hour", "Accidents"]
-
-    fig = px.bar(
-        hourly,
-        x="Hour",
-        y="Accidents",
-        title="Accident Distribution by Hour"
-    )
-
     st.plotly_chart(fig, use_container_width=True)
 
-    st.caption(
-        "The report found no statistically significant difference "
-        "in accident occurrence by hour, weekday or month."
+st.divider()
+
+# ==========================================
+# 8. INJURY ANALYSIS
+# ==========================================
+
+st.subheader("2. Occupant Injury Analysis")
+
+injury_data = filtered_data[
+    list(injury_columns.values())
+].copy()
+
+injury_data.columns = list(injury_columns.keys())
+
+injury_summary = injury_data.agg(
+    ["count", "mean", "median", "min", "max"]
+).T.reset_index()
+
+injury_summary.columns = [
+    "Body Area",
+    "Available Records",
+    "Average",
+    "Median",
+    "Minimum",
+    "Maximum"
+]
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.markdown("**Average Injury Measurement by Body Area**")
+
+    average_data = injury_summary[
+        ["Body Area", "Average"]
+    ]
+
+    fig = px.bar(
+        average_data,
+        x="Body Area",
+        y="Average",
+        title="Average Injury Measurement",
+        labels={"Average": "Average Measurement"}
     )
+    st.plotly_chart(fig, use_container_width=True)
 
-# =====================================================
-# 7. VEHICLE ANALYSIS
-# =====================================================
+with col2:
+    st.markdown("**Injury Measurement Distribution**")
 
-elif section == "Vehicle Analysis":
+    long_injury = injury_data.melt(
+        var_name="Body Area",
+        value_name="Injury Measurement"
+    ).dropna()
 
-    st.header("Vehicle Analysis")
-
-    st.write(
-        "Explore vehicle models, owner demographics "
-        "and vehicle registration patterns."
+    fig = px.box(
+        long_injury,
+        x="Body Area",
+        y="Injury Measurement",
+        title="Injury Distribution by Body Area"
     )
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.subheader("Vehicle Models")
-
-        model_data = vehicles["Vehicle_Model"].value_counts().reset_index()
-        model_data.columns = ["Vehicle Model", "Count"]
-
-        fig = px.bar(
-            model_data,
-            x="Vehicle Model",
-            y="Count",
-            color="Vehicle Model",
-            title="Vehicle Model Distribution"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    with col2:
-        st.subheader("Owner Age Groups")
-
-        age_data = vehicles["Owner_Age"].value_counts().reset_index()
-        age_data.columns = ["Age Group", "Count"]
-
-        fig = px.pie(
-            age_data,
-            names="Age Group",
-            values="Count",
-            hole=0.4,
-            title="Vehicle Owners by Age Group"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown("---")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.subheader("Owner Gender")
-
-        gender_data = (
-            vehicles["Owner_Gender"]
-            .fillna("UNREPORTED")
-            .replace("", "UNREPORTED")
-            .value_counts()
-            .reset_index()
-        )
-
-        gender_data.columns = ["Gender", "Count"]
-
-        fig = px.bar(
-            gender_data,
-            x="Gender",
-            y="Count",
-            color="Gender",
-            title="Vehicle Owners by Gender"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    with col2:
-        st.subheader("Vehicle Registration Trend")
-
-        registration = vehicles.dropna(
-            subset=["Registration_Date"]
-        ).copy()
-
-        # Exclude the known placeholder date in the report
-        registration = registration[
-            registration["Registration_Date"] != "2015-12-14"
-        ]
-
-        registration["Month"] = (
-            registration["Registration_Date"].dt.to_period("M").astype(str)
-        )
-
-        registration_data = (
-            registration.groupby("Month")
-            .size()
-            .reset_index(name="Registrations")
-        )
-
-        if not registration_data.empty:
-            fig = px.line(
-                registration_data,
-                x="Month",
-                y="Registrations",
-                markers=True,
-                title="Monthly Vehicle Registrations"
-            )
-            st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.warning("No valid registration dates are available.")
-
-    st.caption(
-        "The report found no meaningful relationship between "
-        "vehicle model, owner age and owner gender."
-    )
-
-# =====================================================
-# 8. OCCUPANT SAFETY ANALYSIS
-# =====================================================
-
-elif section == "Occupant Safety Analysis":
-
-    st.header("Occupant Safety Analysis")
-
-    st.write(
-        "Explore occupant survival outcomes, injury measurements "
-        "and vehicle protection systems."
-    )
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.subheader("Survival Outcomes")
-
-        survival = occupant["Dead/Alive"].value_counts().reset_index()
-        survival.columns = ["Outcome", "Count"]
-
-        fig = px.pie(
-            survival,
-            names="Outcome",
-            values="Count",
-            hole=0.4,
-            title="Occupant Survival Distribution"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    with col2:
-        st.subheader("Protection Systems")
-
-        protection = occupant["Protection"].value_counts().reset_index()
-        protection.columns = ["Protection", "Count"]
-
-        fig = px.bar(
-            protection,
-            x="Protection",
-            y="Count",
-            color="Protection",
-            title="Occupant Protection Types"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown("---")
-
-    st.subheader("Head Injury by Protection Type")
-
-    if "Head Injury Level" in occupant.columns:
-
-        head_data = occupant.dropna(
-            subset=["Head Injury Level", "Protection"]
-        )
-
-        fig = px.box(
-            head_data,
-            x="Protection",
-            y="Head Injury Level",
-            color="Protection",
-            title="Head Injury Measurement Across Protection Types"
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
-
-    st.subheader("Power/Watt and Head Injury")
-
-    if "Power/Watt" in occupant.columns:
-
-        power_data = occupant.copy()
-
-        power_data["Power/Watt"] = pd.to_numeric(
-            power_data["Power/Watt"], errors="coerce"
-        )
-
-        power_data = power_data.dropna(
-            subset=["Power/Watt", "Head Injury Level"]
-        )
-
-        if not power_data.empty:
-            median_power = power_data["Power/Watt"].median()
-
-            power_data["Power Group"] = power_data[
-                "Power/Watt"
-            ].apply(
-                lambda x: "High" if x > median_power else "Low"
-            )
-
-            fig = px.box(
-                power_data,
-                x="Power Group",
-                y="Head Injury Level",
-                color="Power Group",
-                title="Head Injury by Power/Watt Group"
-            )
-
-            st.plotly_chart(fig, use_container_width=True)
-
-    else:
-        st.warning(
-            "The Power/Watt column was not found. "
-            "Please check the exact column name in your CSV."
-        )
-
-    st.info(
-        "The report observed higher median head injury measurements "
-        "for the high Power/Watt manual-belt group than the low group. "
-        "It recommended further investigation."
-    )
-
-# =====================================================
-# 9. KEY FINDINGS
-# =====================================================
-
-elif section == "Key Findings":
-
-    st.header("Key Findings from the Report")
-
-    st.subheader("1. Accident Analysis")
-
-    st.write("""
-    - No significant difference was found in accident severity
-      by hour, weekday or month.
-    - Weekend and weekday severity showed a statistically
-      significant but very small difference.
-    - No significant relationship was found between severity
-      and vehicle model or owner age.
-    """)
-
-    st.markdown("---")
-
-    st.subheader("2. Vehicle Analysis")
-
-    st.write("""
-    - Monthly vehicle registrations remained steady at
-      approximately 316 vehicles.
-    - No significant registration trend or seasonality was found.
-    - Vehicle model, owner age and gender showed no meaningful
-      relationships in the report.
-    """)
-
-    st.markdown("---")
-
-    st.subheader("3. Occupant Safety Analysis")
-
-    st.write("""
-    - Manual-belt records showed a higher median head injury
-      measurement in the high Power/Watt group (1,026)
-      compared with the low group (884).
-    - In the high Power/Watt group, 47.95% of manual-belt records
-      exceeded the report's high head-injury threshold, compared
-      with 8% for driver airbags.
-    - Further investigation of high Power/Watt vehicles with
-      manual belts was recommended.
-    """)
-
-    st.markdown("---")
-
-    st.subheader("Project Limitations")
-
-    st.warning("""
-    - D1 and D2 are synthetic datasets; their findings are not
-      evidence of actual road accident patterns.
-    - 3,018 accident records (20.1%) do not match a vehicle record.
-    - D3 has no shared ID and is analysed separately.
-    - D3 covers older vehicle model years (1987–1991).
-    - The datasets do not include important factors such as
-      driver behaviour, weather and road conditions.
-    """)
-
-# =====================================================
-# 10. FOOTER
-# =====================================================
-
-st.markdown("---")
-
-st.caption(
-    "ICT550 Group Project | Road Accident Severity and Vehicle Safety Analytics"
+    st.plotly_chart(fig, use_container_width=True)
+
+st.markdown("**Injury Summary**")
+st.dataframe(
+    injury_summary.round(2),
+    use_container_width=True,
+    hide_index=True
 )
 
+st.divider()
+
+# ==========================================
+# 9. PROTECTION SYSTEM ANALYSIS
+# ==========================================
+
+st.subheader("3. Vehicle Protection System Analysis")
+
+protection_summary = (
+    filtered_data.groupby(protection_col)
+    .agg(
+        Records=(alive_col, "size"),
+        Average_Head_Injury=(head_col, "mean"),
+        Median_Head_Injury=(head_col, "median")
+    )
+    .reset_index()
+)
+
+col1, col2 = st.columns(2)
+
+with col1:
+    fig = px.bar(
+        protection_summary,
+        x=protection_col,
+        y="Records",
+        title="Records by Protection System",
+        labels={protection_col: "Protection System"}
+    )
+    fig.update_layout(xaxis_tickangle=-30)
+    st.plotly_chart(fig, use_container_width=True)
+
+with col2:
+    fig = px.bar(
+        protection_summary,
+        x=protection_col,
+        y="Median_Head_Injury",
+        title="Median Head Injury by Protection System",
+        labels={
+            protection_col: "Protection System",
+            "Median_Head_Injury": "Median Head Injury"
+        }
+    )
+    fig.update_layout(xaxis_tickangle=-30)
+    st.plotly_chart(fig, use_container_width=True)
+
+st.dataframe(
+    protection_summary.round(2),
+    use_container_width=True,
+    hide_index=True
+)
+
+st.divider()
+
+# ==========================================
+# 10. POWER GROUP ANALYSIS
+# ==========================================
+
+st.subheader("4. Power/Watt and Injury Analysis")
+
+power_summary = (
+    filtered_data.groupby("Power Group")
+    .agg(
+        Records=(alive_col, "size"),
+        Median_Head_Injury=(head_col, "median"),
+        Median_Chest_Injury=(chest_col, "median"),
+        Median_Left_Leg_Injury=(left_leg_col, "median"),
+        Median_Right_Leg_Injury=(right_leg_col, "median")
+    )
+    .reset_index()
+)
+
+power_long = power_summary.melt(
+    id_vars=["Power Group"],
+    value_vars=[
+        "Median_Head_Injury",
+        "Median_Chest_Injury",
+        "Median_Left_Leg_Injury",
+        "Median_Right_Leg_Injury"
+    ],
+    var_name="Body Area",
+    value_name="Median Injury"
+)
+
+power_long["Body Area"] = (
+    power_long["Body Area"]
+    .str.replace("Median_", "", regex=False)
+    .str.replace("_Injury", "", regex=False)
+)
+
+fig = px.bar(
+    power_long,
+    x="Body Area",
+    y="Median Injury",
+    color="Power Group",
+    barmode="group",
+    title="Median Injury Measurement by Power Group"
+)
+
+st.plotly_chart(fig, use_container_width=True)
+
+st.markdown("**Power/Watt Summary**")
+st.dataframe(
+    power_summary.round(2),
+    use_container_width=True,
+    hide_index=True
+)
+
+st.divider()
+
+# ==========================================
+# 11. KEY FINDINGS
+# ==========================================
+
+st.subheader("5. Key Findings")
+
+st.markdown(
+    """
+    This section summarises the results based on the selected filters.
+    """
+)
+
+if not protection_summary.empty:
+    valid_protection = protection_summary.dropna(
+        subset=["Median_Head_Injury"]
+    )
+
+    if not valid_protection.empty:
+        lowest = valid_protection.loc[
+            valid_protection["Median_Head_Injury"].idxmin()
+        ]
+
+        highest = valid_protection.loc[
+            valid_protection["Median_Head_Injury"].idxmax()
+        ]
+
+        st.write(
+            f"- **Lowest median head injury:** "
+            f"{lowest[protection_col]} "
+            f"({lowest['Median_Head_Injury']:.2f})."
+        )
+
+        st.write(
+            f"- **Highest median head injury:** "
+            f"{highest[protection_col]} "
+            f"({highest['Median_Head_Injury']:.2f})."
+        )
+
+if not power_summary.empty:
+    st.write(
+        "- The Power/Watt comparison shows how median injury "
+        "measurements differ between the available power groups."
+    )
+
+st.info(
+    "Note: These findings describe the available dataset. "
+    "They do not establish that a particular protection system "
+    "or vehicle power level causes a specific injury outcome."
+)
+
+# ==========================================
+# 12. DATASET PREVIEW
+# ==========================================
+
+with st.expander("View Filtered Dataset"):
+    st.dataframe(
+        filtered_data,
+        use_container_width=True
+    )
+
+st.caption(
+    "ICT550 Group Project | Occupant Safety Analysis"
+)
