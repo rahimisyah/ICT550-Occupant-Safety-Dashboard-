@@ -3,7 +3,6 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from pathlib import Path
-import re
 
 # ==========================================
 # 1. PAGE CONFIGURATION
@@ -15,284 +14,142 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("🚗 Occupant Safety Analysis Dashboard")
-st.markdown(
-    "Analysis of occupant survival, injury levels, "
-    "vehicle protection systems and vehicle power."
+st.title("Occupant Safety Analysis")
+st.write(
+    "An analysis of occupant survival, injury levels, "
+    "protection systems and vehicle power."
 )
 
 # ==========================================
 # 2. LOAD CLEANED DATASET
 # ==========================================
 
-FILE_PATH = Path("Car_Accident_Data_Cleaned.csv")
-
-if not FILE_PATH.exists():
-    st.error(
-        "CSV file not found. Please check that "
-        "Car_Accident_Data_Cleaned.csv is in your GitHub repository "
-        "at the same level as streamlit_app.py."
-    )
-    st.stop()
-
 @st.cache_data
 def load_data():
-    return pd.read_csv(FILE_PATH)
+    return pd.read_csv("Car_Accident_Data_Cleaned.csv")
 
-df = load_data()
-
-# ==========================================
-# 3. IDENTIFY DATASET COLUMNS
-# ==========================================
-
-def normalize_column(name):
-    return re.sub(r"[^a-z0-9]", "", str(name).lower())
-
-def find_column(possible_names):
-    column_lookup = {
-        normalize_column(col): col for col in df.columns
-    }
-
-    for name in possible_names:
-        key = normalize_column(name)
-        if key in column_lookup:
-            return column_lookup[key]
-
-    return None
-
-alive_col = find_column(["Dead/Alive", "Dead Alive"])
-head_col = find_column(["Head Injury Level", "Head"])
-chest_col = find_column(["Chest"])
-left_leg_col = find_column(["Left Leg"])
-right_leg_col = find_column(["Right Leg"])
-protection_col = find_column(["Protection"])
-power_col = find_column(["Power/Watt", "Power Watt"])
-maker_col = find_column(["Made By", "Manufacturer"])
-model_col = find_column(["Model"])
-
-required_columns = {
-    "Dead/Alive": alive_col,
-    "Head Injury Level": head_col,
-    "Chest": chest_col,
-    "Left Leg": left_leg_col,
-    "Right Leg": right_leg_col,
-    "Protection": protection_col,
-    "Power/Watt": power_col
-}
-
-missing_columns = [
-    name for name, column in required_columns.items()
-    if column is None
-]
-
-if missing_columns:
+try:
+    df = load_data()
+except FileNotFoundError:
     st.error(
-        "Some expected columns were not found: "
-        + ", ".join(missing_columns)
+        "Dataset not found. Please check that "
+        "Car_Accident_Data_Cleaned.csv is in the same "
+        "GitHub folder as streamlit_app.py."
     )
-    st.write("Actual CSV columns:", list(df.columns))
     st.stop()
 
 # ==========================================
-# 4. PREPARE DATA
+# 3. PREPARE DATA
 # ==========================================
 
-data = df.copy()
+# Convert injury columns into numeric values
+injury_columns = [
+    "Head Injury Level",
+    "Chest",
+    "Left Leg",
+    "Right Leg"
+]
 
-injury_columns = {
-    "Head Injury": head_col,
-    "Chest Injury": chest_col,
-    "Left Leg Injury": left_leg_col,
-    "Right Leg Injury": right_leg_col
-}
+for col in injury_columns:
+    df[col] = pd.to_numeric(df[col], errors="coerce")
 
-for column in injury_columns.values():
-    data[column] = pd.to_numeric(data[column], errors="coerce")
-
-data[protection_col] = (
-    data[protection_col]
-    .fillna("Unknown")
-    .astype(str)
-    .str.strip()
+df["Protection"] = (
+    df["Protection"].fillna("Unknown").astype(str).str.strip()
 )
 
-data[alive_col] = (
-    data[alive_col]
-    .fillna("Unknown")
-    .astype(str)
-    .str.strip()
+df["Dead/Alive"] = (
+    df["Dead/Alive"].fillna("Unknown").astype(str).str.strip()
 )
 
-# Create a Power/Watt group.
-power_numeric = pd.to_numeric(data[power_col], errors="coerce")
-
-if power_numeric.notna().sum() > 0:
-    median_power = power_numeric.median()
-
-    data["Power Group"] = power_numeric.apply(
-        lambda x: (
-            "Low Power" if x <= median_power
-            else "High Power"
-        ) if pd.notna(x) else "Unknown"
-    )
-else:
-    data["Power Group"] = (
-        data[power_col]
-        .fillna("Unknown")
-        .astype(str)
-        .str.strip()
-    )
+# Convert Power/Watt into numeric values
+df["Power/Watt"] = pd.to_numeric(
+    df["Power/Watt"], errors="coerce"
+)
 
 # ==========================================
-# 5. SIDEBAR FILTERS
+# 4. OCCUPANT OVERVIEW
 # ==========================================
 
-st.sidebar.header("Dashboard Filters")
+st.header("1. Occupant Overview")
 
-protection_options = sorted(
-    data[protection_col].dropna().unique().tolist()
-)
+total_records = len(df)
 
-selected_protection = st.sidebar.multiselect(
-    "Protection System",
-    options=protection_options,
-    default=protection_options
-)
+status = df["Dead/Alive"].str.lower()
 
-power_options = sorted(
-    data["Power Group"].dropna().unique().tolist()
-)
-
-selected_power = st.sidebar.multiselect(
-    "Power Group",
-    options=power_options,
-    default=power_options
-)
-
-filtered_data = data[
-    data[protection_col].isin(selected_protection)
-    & data["Power Group"].isin(selected_power)
-].copy()
-
-# ==========================================
-# 6. KEY PERFORMANCE INDICATORS
-# ==========================================
-
-st.subheader("Occupant Overview")
-
-status = (
-    filtered_data[alive_col]
-    .str.lower()
-    .str.strip()
-)
-
-alive_count = status.isin(["alive", "living"]).sum()
-deceased_count = status.isin(
-    ["dead", "deceased", "died"]
-).sum()
-
-total_records = len(filtered_data)
+alive = status.isin(["alive", "living"]).sum()
+deceased = status.isin(["dead", "deceased", "died"]).sum()
+unknown = total_records - alive - deceased
 
 col1, col2, col3, col4 = st.columns(4)
 
 col1.metric("Total Records", total_records)
-col2.metric("Alive", int(alive_count))
-col3.metric("Deceased", int(deceased_count))
-col4.metric(
-    "Unknown Status",
-    int(total_records - alive_count - deceased_count)
+col2.metric("Alive", int(alive))
+col3.metric("Deceased", int(deceased))
+col4.metric("Unknown", int(unknown))
+
+# Survival chart
+survival = df["Dead/Alive"].value_counts().reset_index()
+survival.columns = ["Status", "Records"]
+
+fig = px.pie(
+    survival,
+    names="Status",
+    values="Records",
+    hole=0.4,
+    title="Occupant Survival Distribution"
 )
+
+st.plotly_chart(fig, use_container_width=True)
 
 st.divider()
 
 # ==========================================
-# 7. OCCUPANT SURVIVAL ANALYSIS
+# 5. INJURY ANALYSIS
 # ==========================================
 
-st.subheader("1. Occupant Survival Analysis")
+st.header("2. Occupant Injury Analysis")
 
-survival_data = (
-    filtered_data[alive_col]
-    .replace("", "Unknown")
-    .fillna("Unknown")
-    .value_counts()
-    .reset_index()
-)
-
-survival_data.columns = ["Occupant Status", "Records"]
-
-if not survival_data.empty:
-    fig = px.pie(
-        survival_data,
-        names="Occupant Status",
-        values="Records",
-        hole=0.4,
-        title="Distribution of Occupant Status"
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-st.divider()
-
-# ==========================================
-# 8. INJURY ANALYSIS
-# ==========================================
-
-st.subheader("2. Occupant Injury Analysis")
-
-injury_data = filtered_data[
-    list(injury_columns.values())
-].copy()
-
-injury_data.columns = list(injury_columns.keys())
-
-injury_summary = injury_data.agg(
+injury_summary = df[injury_columns].agg(
     ["count", "mean", "median", "min", "max"]
 ).T.reset_index()
 
 injury_summary.columns = [
     "Body Area",
-    "Available Records",
+    "Records",
     "Average",
     "Median",
     "Minimum",
     "Maximum"
 ]
 
-col1, col2 = st.columns(2)
+# Average injury comparison
+average_data = injury_summary[["Body Area", "Average"]]
 
-with col1:
-    st.markdown("**Average Injury Measurement by Body Area**")
+fig = px.bar(
+    average_data,
+    x="Body Area",
+    y="Average",
+    title="Average Injury Measurement by Body Area"
+)
 
-    average_data = injury_summary[
-        ["Body Area", "Average"]
-    ]
+st.plotly_chart(fig, use_container_width=True)
 
-    fig = px.bar(
-        average_data,
-        x="Body Area",
-        y="Average",
-        title="Average Injury Measurement",
-        labels={"Average": "Average Measurement"}
-    )
-    st.plotly_chart(fig, use_container_width=True)
+# Injury distribution
+injury_long = df[injury_columns].melt(
+    var_name="Body Area",
+    value_name="Injury Measurement"
+).dropna()
 
-with col2:
-    st.markdown("**Injury Measurement Distribution**")
+fig = px.box(
+    injury_long,
+    x="Body Area",
+    y="Injury Measurement",
+    title="Injury Measurement Distribution"
+)
 
-    long_injury = injury_data.melt(
-        var_name="Body Area",
-        value_name="Injury Measurement"
-    ).dropna()
+st.plotly_chart(fig, use_container_width=True)
 
-    fig = px.box(
-        long_injury,
-        x="Body Area",
-        y="Injury Measurement",
-        title="Injury Distribution by Body Area"
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-st.markdown("**Injury Summary**")
+st.subheader("Injury Summary")
 st.dataframe(
     injury_summary.round(2),
     use_container_width=True,
@@ -302,30 +159,25 @@ st.dataframe(
 st.divider()
 
 # ==========================================
-# 9. PROTECTION SYSTEM ANALYSIS
+# 6. PROTECTION SYSTEM ANALYSIS
 # ==========================================
 
-st.subheader("3. Vehicle Protection System Analysis")
+st.header("3. Protection System Analysis")
 
-protection_summary = (
-    filtered_data.groupby(protection_col)
-    .agg(
-        Records=(alive_col, "size"),
-        Average_Head_Injury=(head_col, "mean"),
-        Median_Head_Injury=(head_col, "median")
-    )
-    .reset_index()
-)
+protection_summary = df.groupby("Protection").agg(
+    Records=("Dead/Alive", "count"),
+    Average_Head_Injury=("Head Injury Level", "mean"),
+    Median_Head_Injury=("Head Injury Level", "median")
+).reset_index()
 
 col1, col2 = st.columns(2)
 
 with col1:
     fig = px.bar(
         protection_summary,
-        x=protection_col,
+        x="Protection",
         y="Records",
-        title="Records by Protection System",
-        labels={protection_col: "Protection System"}
+        title="Occupant Records by Protection System"
     )
     fig.update_layout(xaxis_tickangle=-30)
     st.plotly_chart(fig, use_container_width=True)
@@ -333,13 +185,9 @@ with col1:
 with col2:
     fig = px.bar(
         protection_summary,
-        x=protection_col,
+        x="Protection",
         y="Median_Head_Injury",
-        title="Median Head Injury by Protection System",
-        labels={
-            protection_col: "Protection System",
-            "Median_Head_Injury": "Median Head Injury"
-        }
+        title="Median Head Injury by Protection System"
     )
     fig.update_layout(xaxis_tickangle=-30)
     st.plotly_chart(fig, use_container_width=True)
@@ -353,79 +201,68 @@ st.dataframe(
 st.divider()
 
 # ==========================================
-# 10. POWER GROUP ANALYSIS
+# 7. POWER/WATT ANALYSIS
 # ==========================================
 
-st.subheader("4. Power/Watt and Injury Analysis")
+st.header("4. Power/Watt and Head Injury Analysis")
 
-power_summary = (
-    filtered_data.groupby("Power Group")
-    .agg(
-        Records=(alive_col, "size"),
-        Median_Head_Injury=(head_col, "median"),
-        Median_Chest_Injury=(chest_col, "median"),
-        Median_Left_Leg_Injury=(left_leg_col, "median"),
-        Median_Right_Leg_Injury=(right_leg_col, "median")
+valid_power = df.dropna(
+    subset=["Power/Watt", "Head Injury Level"]
+).copy()
+
+if not valid_power.empty:
+
+    median_power = valid_power["Power/Watt"].median()
+
+    valid_power["Power Group"] = valid_power["Power/Watt"].apply(
+        lambda x: "Low Power" if x <= median_power else "High Power"
     )
-    .reset_index()
-)
 
-power_long = power_summary.melt(
-    id_vars=["Power Group"],
-    value_vars=[
-        "Median_Head_Injury",
-        "Median_Chest_Injury",
-        "Median_Left_Leg_Injury",
-        "Median_Right_Leg_Injury"
-    ],
-    var_name="Body Area",
-    value_name="Median Injury"
-)
+    power_summary = valid_power.groupby(
+        ["Power Group", "Protection"]
+    ).agg(
+        Records=("Head Injury Level", "count"),
+        Median_Head_Injury=("Head Injury Level", "median")
+    ).reset_index()
 
-power_long["Body Area"] = (
-    power_long["Body Area"]
-    .str.replace("Median_", "", regex=False)
-    .str.replace("_Injury", "", regex=False)
-)
+    fig = px.bar(
+        power_summary,
+        x="Protection",
+        y="Median_Head_Injury",
+        color="Power Group",
+        barmode="group",
+        title="Median Head Injury by Power Group and Protection System"
+    )
 
-fig = px.bar(
-    power_long,
-    x="Body Area",
-    y="Median Injury",
-    color="Power Group",
-    barmode="group",
-    title="Median Injury Measurement by Power Group"
-)
+    fig.update_layout(xaxis_tickangle=-30)
 
-st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True)
 
-st.markdown("**Power/Watt Summary**")
-st.dataframe(
-    power_summary.round(2),
-    use_container_width=True,
-    hide_index=True
-)
+    st.dataframe(
+        power_summary.round(2),
+        use_container_width=True,
+        hide_index=True
+    )
+
+else:
+    st.warning("No valid Power/Watt and Head Injury records available.")
 
 st.divider()
 
 # ==========================================
-# 11. KEY FINDINGS
+# 8. KEY FINDINGS
 # ==========================================
 
-st.subheader("5. Key Findings")
-
-st.markdown(
-    """
-    This section summarises the results based on the selected filters.
-    """
-)
+st.header("5. Key Findings")
 
 if not protection_summary.empty:
+
     valid_protection = protection_summary.dropna(
         subset=["Median_Head_Injury"]
     )
 
     if not valid_protection.empty:
+
         lowest = valid_protection.loc[
             valid_protection["Median_Head_Injury"].idxmin()
         ]
@@ -435,39 +272,25 @@ if not protection_summary.empty:
         ]
 
         st.write(
-            f"- **Lowest median head injury:** "
-            f"{lowest[protection_col]} "
-            f"({lowest['Median_Head_Injury']:.2f})."
+            f"**Lowest median head injury:** "
+            f"{lowest['Protection']} "
+            f"({lowest['Median_Head_Injury']:.2f})"
         )
 
         st.write(
-            f"- **Highest median head injury:** "
-            f"{highest[protection_col]} "
-            f"({highest['Median_Head_Injury']:.2f})."
+            f"**Highest median head injury:** "
+            f"{highest['Protection']} "
+            f"({highest['Median_Head_Injury']:.2f})"
         )
 
-if not power_summary.empty:
-    st.write(
-        "- The Power/Watt comparison shows how median injury "
-        "measurements differ between the available power groups."
-    )
-
 st.info(
-    "Note: These findings describe the available dataset. "
-    "They do not establish that a particular protection system "
-    "or vehicle power level causes a specific injury outcome."
+    "These findings describe patterns in the available dataset. "
+    "They do not establish a direct causal relationship between "
+    "protection systems, vehicle power and occupant injuries."
 )
 
 # ==========================================
-# 12. DATASET PREVIEW
+# 9. FOOTER
 # ==========================================
 
-with st.expander("View Filtered Dataset"):
-    st.dataframe(
-        filtered_data,
-        use_container_width=True
-    )
-
-st.caption(
-    "ICT550 Group Project | Occupant Safety Analysis"
-)
+st.caption("ICT550 Group Project | Occupant Safety Analysis")
